@@ -3493,6 +3493,7 @@ public class MainActivity extends Activity {
         sheet.card.addView(scroll, scrollLp);
 
         int[] verTitles = new int[]{
+                R.string.changelog_v114_title,
                 R.string.changelog_v113_title,
                 R.string.changelog_v112_title,
                 R.string.changelog_v111_title,
@@ -3509,6 +3510,7 @@ public class MainActivity extends Activity {
                 R.string.changelog_v100_title
         };
         int[] verBodies = new int[]{
+                R.string.changelog_v114_body,
                 R.string.changelog_v113_body,
                 R.string.changelog_v112_body,
                 R.string.changelog_v111_body,
@@ -3631,7 +3633,7 @@ public class MainActivity extends Activity {
             //noinspection deprecation
             return pi.versionCode;
         } catch (Throwable ignored) {
-            return 1103;
+            return 1104;
         }
     }
 
@@ -3643,12 +3645,12 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
-        return "1.1.3";
+        return "1.1.4";
     }
 
     static String formatVerLabel(String ver) {
         if (ver == null || ver.trim().isEmpty()) {
-            return "v1.1.3";
+            return "v1.1.4";
         }
         String t = ver.trim();
         if (t.startsWith("v") || t.startsWith("V")) {
@@ -3863,7 +3865,7 @@ public class MainActivity extends Activity {
             out.versionName = !name.isEmpty() ? name : tag;
         }
         if (out.versionName == null || out.versionName.isEmpty()) {
-            out.versionName = "1.1.3";
+            out.versionName = "1.1.4";
         }
     }
 

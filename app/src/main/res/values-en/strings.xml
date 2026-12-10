@@ -18,11 +18,11 @@
     <!-- Top Status Card -->
     <string name="status_title_active">Module Active</string>
     <string name="status_title_inactive">Module Inactive</string>
-    <string name="status_sub_active">v1.1.3 (1103) · com.android.systemui</string>
+    <string name="status_sub_active">v1.1.4 (1104) · com.android.systemui</string>
     <string name="status_sub_inactive">Enable System UI in LSPosed and reboot</string>
     <string name="badge_api_102">API 102</string>
 
-    <string name="chip_version">v1.1.3</string>
+    <string name="chip_version">v1.1.4</string>
     <string name="chip_lsposed">API 102</string>
 
     <!-- Tab 0: Lockscreen & Fingerprint -->
@@ -198,6 +198,8 @@
     <string name="btn_update_open_repo">Open Repo</string>
     <string name="dialog_changelog_title">Changelog</string>
     <string name="btn_close">Close</string>
+    <string name="changelog_v114_title">v1.1.4</string>
+    <string name="changelog_v114_body" formatted="false">• Adapted to ColorOS 17.0.2.301+ SystemUIPlugin R8 repackaging via multi-tier structural resolution, restoring top expanded Fluid Cloud customization while preserving full backward compatibility with older ColorOS 17 builds\n• Updated hooks for the revised Fluid Cloud expand/collapse animation structure so mask, tint, and highlight transitions apply smoothly across both old and new plugin versions\n• Fixed third-party expanded Fluid Cloud cards (such as JD Takeaway) showing a darker mismatched background by disabling card-internal content background overrides while module styling is active</string>
     <string name="changelog_v113_title">v1.1.3</string>
     <string name="changelog_v113_body" formatted="false">• Added an independent Custom Highlight Color picker with ARGB opacity slider (applies to non-media highlights; yields to media when Follow Media is active)\n• Fixed custom card background colors rendering darker than configured by switching custom blur tinting to direct color mix and calibrating expanded &amp; lockscreen opacity ceilings\n• Fixed custom card background tint not covering some non-standard expanded Fluid Cloud cards (such as installer progress cards) where the gradient mask already tinted\n• Fixed custom card background color unintentionally affecting highlight colors on cards such as the Flashlight card\n• Fixed custom card background color affecting the small capsule under Music Lockscreen\n• Refined card-to-capsule collapse color transition by keeping the smooth initial blend while accelerating tail darkening into the black capsule\n• Fixed gradient mask and bottom highlight misalignment when swiping cards horizontally on lockscreen and shade\n• Fixed sporadic background color corruption affecting lockscreen widgets and bottom shortcut buttons</string>
     <string name="changelog_v112_title">v1.1.2</string>

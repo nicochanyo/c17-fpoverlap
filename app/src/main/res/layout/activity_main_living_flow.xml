@@ -1543,7 +1543,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
                             android:fontFamily="sans-serif-medium"
-                            android:text="v1.1.3 (1103)"
+                            android:text="v1.1.4 (1104)"
                             android:textColor="@color/lf_text_primary"
                             android:textSize="15.5sp" />
 

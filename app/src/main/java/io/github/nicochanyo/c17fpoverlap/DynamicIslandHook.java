@@ -1,5 +1,6 @@
 package io.github.nicochanyo.c17fpoverlap;
 
+import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -15,8 +16,11 @@ import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.ShapeDrawable;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -30,8 +34,11 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -77,6 +84,8 @@ public final class DynamicIslandHook {
             "com.oplus.systemui.plugins.seedling.card.ui.view.CardContainer";
     private static final String CLS_CARD_VIEW =
             "com.oplus.systemui.plugins.seedling.card.ui.view.CardView";
+    private static final String CLS_PANTANAL_SEEDLING_CARD = "pantanal.app.SeedlingCard";
+    private static final String CLS_OPLUS_ISEEDLING = "com.oplus.seedling.sdk.seedling.ISeedling";
     private static final String MEDIA_SERVICE_ID = "268452006";
     private static final String EXTRA_DEBUG_LIVE_ALERT = "c17.debug.live_alert";
     private static final int BLUR_BLEND_MODE_COLORMIX = 1;
@@ -123,6 +132,14 @@ public final class DynamicIslandHook {
             new WeakIdentityMap<>();
     private static final WeakIdentityMap<Object, Integer> LAST_BBD_COLOR_HASH =
             new WeakIdentityMap<>();
+    private static final WeakIdentityMap<View, Object> TOP_CARD_SEEDLING_TARGET =
+            new WeakIdentityMap<>();
+    private static final WeakIdentityMap<View, Integer> TOP_CARD_DISABLE_BG_STATE =
+            new WeakIdentityMap<>();
+    private static final WeakIdentityMap<View, Drawable> TOP_CARD_ORIG_BG =
+            new WeakIdentityMap<>();
+    private static final Map<View, Boolean> ACTIVE_CARD_VIEWS =
+            Collections.synchronizedMap(new WeakHashMap<>());
 
     private static final Map<Drawable, int[]> ORIG_GRAD_STOPS =
             Collections.synchronizedMap(new WeakHashMap<>());
@@ -168,12 +185,14 @@ public final class DynamicIslandHook {
     private static final ThreadLocal<Boolean> IN_DEFERRED_LIGHT_EFFECT = new ThreadLocal<>();
 
     private static volatile ClassLoader sLastPluginCl;
+    private static volatile PluginCompatResolver.PluginSymbols sPluginSym;
     private static volatile int sSeedlingBaseBlurRadius = -1;
     private static volatile Method sVrmSetBlurParamsM;
     private static volatile Method sVrmSetBlurRadiusM;
     private static volatile Method sBbdExtSetBlurParamsM;
     private static volatile Method sBbdSetBlurRadiusM;
     private static volatile Method sBbdSetColorM;
+    private static volatile Method sCardViewGetContentViewM;
     private static final Map<View, RowBgCache> ROW_BG_CACHE =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final Object MISSING = new Object();
@@ -461,36 +480,41 @@ public final class DynamicIslandHook {
 
     private static void installPluginHooks(ClassLoader pluginCl, ConfigStore.HookConfig cfg) {
         sLastPluginCl = pluginCl;
+        PluginCompatResolver.PluginSymbols sym = PluginCompatResolver.resolve(pluginCl, cfg);
+        sPluginSym = sym;
         synchronized (HOOKED_LOADERS) {
             if (Boolean.TRUE.equals(HOOKED_LOADERS.get(pluginCl))) {
                 return;
             }
             HOOKED_LOADERS.put(pluginCl, Boolean.TRUE);
         }
+        cfg.note("DynamicIsland symbols: " + sym.resolutionSummary);
 
         int count = 0;
-        if (hookBackgroundHelper(pluginCl, cfg)) count++;
-        if (hookBlurBackends(pluginCl, cfg)) count++;
-        if (hookGradientOverlayDrawable(pluginCl, cfg)) count++;
+        if (hookBackgroundHelper(pluginCl, sym, cfg)) count++;
+        if (hookBlurBackends(pluginCl, sym, cfg)) count++;
+        if (hookGradientOverlayDrawable(sym, cfg)) count++;
         if (hookCardBackgroundView(pluginCl, cfg)) count++;
         if (hookCardGradientOverlayView(pluginCl, cfg)) count++;
-        if (hookCardViewLifecycle(pluginCl, cfg)) count++;
-        if (hookInstantContainer(pluginCl, cfg)) count++;
-        if (hookTransitionAnimatorFragments(pluginCl, cfg)) count++;
-        if (hookMultiLightDrawable(pluginCl, cfg)) count++;
-        if (hookMediaMultiCardSection(pluginCl, cfg)) count++;
-        if (hookMediaPlayerSection(pluginCl, cfg)) count++;
-        if (hookMediaMiniSection(pluginCl, cfg)) count++;
-        if (hookLightEffectManager(pluginCl, cfg)) count++;
-        if (hookLiveAlertDebugWhitelist(pluginCl, cfg)) count++;
-        if (hookTopFluidCloudContainers(pluginCl, cfg)) count++;
+        if (hookCardViewLifecycle(pluginCl, sym, cfg)) count++;
+        if (hookInstantContainer(pluginCl, sym, cfg)) count++;
+        if (hookTransitionAnimatorFragments(sym, cfg)) count++;
+        if (hookMultiLightDrawable(sym, cfg)) count++;
+        if (hookMediaMultiCardSection(sym, cfg)) count++;
+        if (hookMediaPlayerSection(sym, cfg)) count++;
+        if (hookMediaMiniSection(sym, cfg)) count++;
+        if (hookLightEffectManager(sym, cfg)) count++;
+        if (hookLiveAlertDebugWhitelist(sym, cfg)) count++;
+        if (hookTopFluidCloudContainers(sym, cfg)) count++;
         cfg.note("DynamicIsland plugin hooks installed: " + count + "/15");
     }
 
-    private static boolean hookTopFluidCloudContainers(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookTopFluidCloudContainers(PluginCompatResolver.PluginSymbols sym, final ConfigStore.HookConfig cfg) {
         int hooked = 0;
         try {
-            Class<?> capCls = XposedCompat.findClassIfExists(CLS_CAPSULE_CONTAINER, pluginCl);
+            Class<?> capCls = sym != null && sym.capsuleContainerCls != null
+                    ? sym.capsuleContainerCls
+                    : XposedCompat.findClassIfExists(CLS_CAPSULE_CONTAINER, sLastPluginCl);
             if (capCls != null) {
                 XC_MethodHook capTrackHook = new XC_MethodHook() {
                     @Override
@@ -505,7 +529,11 @@ public final class DynamicIslandHook {
                 };
                 XposedCompat.hookAllConstructors(capCls, capTrackHook);
                 XposedCompat.hookAllMethods(capCls, "onFinishInflate", capTrackHook);
-                XposedCompat.hookAllMethods(capCls, "h", capTrackHook);
+                if (sym != null && sym.capsuleUpdateMethod != null) {
+                    XposedCompat.hookMethod(sym.capsuleUpdateMethod, capTrackHook);
+                } else {
+                    XposedCompat.hookAllMethods(capCls, "h", capTrackHook);
+                }
                 XposedCompat.hookAllMethods(capCls, "onViewAdded", capTrackHook);
                 XposedCompat.hookAllMethods(capCls, "onViewRemoved", capTrackHook);
                 XposedCompat.hookAllMethods(capCls, "onDetachedFromWindow", new XC_MethodHook() {
@@ -524,7 +552,9 @@ public final class DynamicIslandHook {
         }
 
         try {
-            Class<?> cardCls = XposedCompat.findClassIfExists(CLS_CARD_CONTAINER, pluginCl);
+            Class<?> cardCls = sym != null && sym.cardContainerCls != null
+                    ? sym.cardContainerCls
+                    : XposedCompat.findClassIfExists(CLS_CARD_CONTAINER, sLastPluginCl);
             if (cardCls != null) {
                 XC_MethodHook cardTrackHook = new XC_MethodHook() {
                     @Override
@@ -562,7 +592,88 @@ public final class DynamicIslandHook {
         return key != null && key.contains(MEDIA_SERVICE_ID);
     }
 
+    private static Object readResolvedField(Object obj, Field resolved, String fallbackField) {
+        if (obj == null) {
+            return null;
+        }
+        if (resolved != null && resolved.getDeclaringClass().isInstance(obj)) {
+            try {
+                return resolved.get(obj);
+            } catch (Throwable ignored) {
+            }
+        }
+        return fallbackField != null ? readObjectField(obj, fallbackField) : null;
+    }
+
+    private static View readResolvedViewField(Object obj, Field resolved, String fallbackField) {
+        Object v = readResolvedField(obj, resolved, fallbackField);
+        return v instanceof View ? (View) v : null;
+    }
+
+    private static Object readMediaBgLight(View mediaBg) {
+        if (mediaBg == null) {
+            return null;
+        }
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
+        if (sym != null && sym.mediaBgLightField != null
+                && sym.mediaBgLightField.getDeclaringClass().isInstance(mediaBg)) {
+            try {
+                return sym.mediaBgLightField.get(mediaBg);
+            } catch (Throwable ignored) {
+            }
+        }
+        Object v = readObjectField(mediaBg, "G");
+        return v != null ? v : readObjectField(mediaBg, "F");
+    }
+
+    private static Object readPageBgLight(View pageBg) {
+        if (pageBg == null) {
+            return null;
+        }
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
+        if (sym != null && sym.pageBgWrapperField != null && sym.pageWrapperLightField != null
+                && sym.pageBgWrapperField.getDeclaringClass().isInstance(pageBg)) {
+            try {
+                Object wrapper = sym.pageBgWrapperField.get(pageBg);
+                if (wrapper != null && sym.pageWrapperLightField.getDeclaringClass().isInstance(wrapper)) {
+                    return sym.pageWrapperLightField.get(wrapper);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        Object wrapper = readObjectField(pageBg, "c");
+        if (wrapper != null) {
+            Object d = readObjectField(wrapper, "d");
+            if (d != null) {
+                return d;
+            }
+        }
+        Object legacyWrapper = readObjectField(pageBg, "b");
+        return readObjectField(legacyWrapper, "c");
+    }
+
+    private static View readPlayerSectionMediaBg(Object sec) {
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
+        return readResolvedViewField(sec, sym != null ? sym.mediaPlayerBgField : null, "s");
+    }
+
+    private static Object readPlayerSectionVm(Object sec) {
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
+        return readResolvedField(sec, sym != null ? sym.mediaPlayerVmField : null, "l");
+    }
+
+    private static View readMiniSectionContainer(Object m0) {
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
+        return readResolvedViewField(m0, sym != null ? sym.mediaMiniContainerField : null, "c");
+    }
+
+    private static Object readMiniSectionVm(Object m0) {
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
+        return readResolvedField(m0, sym != null ? sym.mediaMiniVmField : null, "b");
+    }
+
     private static boolean probeTopMediaFluidCloudActiveNow() {
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
         List<View> capsules;
         synchronized (ACTIVE_CAPSULE_CONTAINERS) {
             capsules = ACTIVE_CAPSULE_CONTAINERS.isEmpty()
@@ -574,7 +685,7 @@ public final class DynamicIslandHook {
             if (c == null || !c.isAttachedToWindow() || c.getVisibility() != View.VISIBLE) {
                 continue;
             }
-            Object listObj = readObjectField(c, "k");
+            Object listObj = readResolvedField(c, sym != null ? sym.capsuleListField : null, "k");
             if (listObj instanceof List<?>) {
                 List<?> items = (List<?>) listObj;
                 for (int j = 0, m = items.size(); j < m; j++) {
@@ -615,7 +726,9 @@ public final class DynamicIslandHook {
             if (c == null || !c.isAttachedToWindow() || !c.isShown()) {
                 continue;
             }
-            Object listObj = readObjectField(c, "c");
+            Object listObj = (sym != null && sym.cardListField != null)
+                    ? readResolvedField(c, sym.cardListField, null)
+                    : readObjectField(c, "c");
             if (listObj instanceof Iterable<?>) {
                 for (Object item : (Iterable<?>) listObj) {
                     if (item == null) {
@@ -651,11 +764,11 @@ public final class DynamicIslandHook {
             if (sec == null) {
                 continue;
             }
-            View mediaBg = readViewField(sec, "s");
+            View mediaBg = readPlayerSectionMediaBg(sec);
             if (mediaBg == null || !mediaBg.isAttachedToWindow() || !mediaBg.isShown()) {
                 continue;
             }
-            Object lightObj = readObjectField(mediaBg, "F");
+            Object lightObj = readMediaBgLight(mediaBg);
             Drawable lightDr = lightObj instanceof Drawable ? (Drawable) lightObj : null;
             if ("MP_StatusBar".equals(resolveMediaSectionName(sec, mediaBg, lightDr))) {
                 return true;
@@ -735,7 +848,7 @@ public final class DynamicIslandHook {
             if (m0 == null) {
                 continue;
             }
-            View c = readViewField(m0, "c");
+            View c = readMiniSectionContainer(m0);
             if (c != null && c.isAttachedToWindow() && c.isShown()) {
                 return true;
             }
@@ -751,11 +864,11 @@ public final class DynamicIslandHook {
             if (sec == null) {
                 continue;
             }
-            View mediaBg = readViewField(sec, "s");
+            View mediaBg = readPlayerSectionMediaBg(sec);
             if (mediaBg == null || !mediaBg.isAttachedToWindow() || !mediaBg.isShown()) {
                 continue;
             }
-            Object lightObj = readObjectField(mediaBg, "F");
+            Object lightObj = readMediaBgLight(mediaBg);
             Drawable lightDr = lightObj instanceof Drawable ? (Drawable) lightObj : null;
             if ("MP_Notification".equals(resolveMediaSectionName(sec, mediaBg, lightDr))) {
                 return true;
@@ -794,7 +907,7 @@ public final class DynamicIslandHook {
             if (m0 == null) {
                 continue;
             }
-            View c = readViewField(m0, "c");
+            View c = readMiniSectionContainer(m0);
             if (isVisibleWithin(c, root) && isDescendantOf(c, root)) {
                 return true;
             }
@@ -810,7 +923,7 @@ public final class DynamicIslandHook {
             if (sec == null) {
                 continue;
             }
-            View s = readViewField(sec, "s");
+            View s = readPlayerSectionMediaBg(sec);
             if (isVisibleWithin(s, root) && isDescendantOf(s, root)) {
                 return true;
             }
@@ -849,11 +962,11 @@ public final class DynamicIslandHook {
             if (sec == null) {
                 continue;
             }
-            View mediaBg = readViewField(sec, "s");
+            View mediaBg = readPlayerSectionMediaBg(sec);
             if (mediaBg == null || !mediaBg.isAttachedToWindow() || !mediaBg.isShown()) {
                 continue;
             }
-            Object lightObj = readObjectField(mediaBg, "F");
+            Object lightObj = readMediaBgLight(mediaBg);
             Drawable lightDr = lightObj instanceof Drawable ? (Drawable) lightObj : null;
             if ("MP_Notification".equals(resolveMediaSectionName(sec, mediaBg, lightDr))) {
                 return true;
@@ -890,33 +1003,34 @@ public final class DynamicIslandHook {
         return resolveMediaTintArgb();
     }
 
-    private static boolean hookLiveAlertDebugWhitelist(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookLiveAlertDebugWhitelist(PluginCompatResolver.PluginSymbols sym,
+                                                       final ConfigStore.HookConfig cfg) {
         try {
-            Class<?> ruleCls = XposedCompat.findClassIfExists(CLS_LA_RULE_MGR, pluginCl);
+            Class<?> ruleCls = sym != null && sym.liveAlertRuleMgrCls != null
+                    ? sym.liveAlertRuleMgrCls
+                    : XposedCompat.findClassIfExists(CLS_LA_RULE_MGR, sLastPluginCl);
             if (ruleCls == null) {
                 return false;
             }
-            Method target = null;
-            Class<?> styleCls = null;
-            for (Method m : ruleCls.getDeclaredMethods()) {
-                if ("h".equals(m.getName())) {
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (pts.length == 2 && android.service.notification.StatusBarNotification.class.isAssignableFrom(pts[0])) {
-                        m.setAccessible(true);
-                        target = m;
-                        styleCls = pts[1];
-                        break;
-                    }
-                }
-            }
+            Method target = sym != null && sym.liveAlertRuleMethod != null
+                    ? sym.liveAlertRuleMethod
+                    : PluginCompatResolver.findLiveAlertRuleMethod(ruleCls);
             if (target == null) {
                 return false;
             }
+            Class<?> styleCls = target.getParameterTypes()[1];
             Object noneStyleTmp = null;
             try {
-                Field fNone = styleCls.getDeclaredField("b");
-                fNone.setAccessible(true);
-                noneStyleTmp = fNone.get(null);
+                for (Field f : styleCls.getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers()) && f.getType() == styleCls) {
+                        f.setAccessible(true);
+                        Object val = f.get(null);
+                        if ("none".equalsIgnoreCase(String.valueOf(val))) {
+                            noneStyleTmp = val;
+                            break;
+                        }
+                    }
+                }
             } catch (Throwable ignored) {
             }
             final Object noneStyle = noneStyleTmp;
@@ -931,7 +1045,9 @@ public final class DynamicIslandHook {
                     if (!(sbnObj instanceof android.service.notification.StatusBarNotification) || styleObj == null) {
                         return;
                     }
-                    if ((noneStyle != null && styleObj == noneStyle) || "NONE".equals(String.valueOf(styleObj))) {
+                    if ((noneStyle != null && styleObj == noneStyle)
+                            || "none".equalsIgnoreCase(String.valueOf(styleObj))
+                            || (styleObj instanceof Enum && ((Enum<?>) styleObj).ordinal() == 0)) {
                         return;
                     }
                     android.service.notification.StatusBarNotification sbn =
@@ -956,14 +1072,21 @@ public final class DynamicIslandHook {
         }
     }
 
-    private static boolean hookLightEffectManager(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookLightEffectManager(PluginCompatResolver.PluginSymbols sym,
+                                                  final ConfigStore.HookConfig cfg) {
         try {
-            sSysUiStateHelperCls = XposedCompat.findClassIfExists(CLS_SYSUI_STATE_HELPER, pluginCl);
-            Class<?> mgrCls = XposedCompat.findClassIfExists(CLS_LIGHT_EFFECT_MGR, pluginCl);
+            sSysUiStateHelperCls = sym != null && sym.sysUiStateHelperCls != null
+                    ? sym.sysUiStateHelperCls
+                    : XposedCompat.findClassIfExists(CLS_SYSUI_STATE_HELPER, sLastPluginCl);
+            Class<?> mgrCls = sym != null && sym.lightEffectMgrCls != null
+                    ? sym.lightEffectMgrCls
+                    : XposedCompat.findClassIfExists(CLS_LIGHT_EFFECT_MGR, sLastPluginCl);
             if (mgrCls == null) {
                 return false;
             }
-            Method mUpdate = findMethod(mgrCls, "g");
+            Method mUpdate = sym != null && sym.lightEffectUpdateMethod != null
+                    ? sym.lightEffectUpdateMethod
+                    : findMethod(mgrCls, "g");
             if (mUpdate == null) {
                 return false;
             }
@@ -1002,13 +1125,20 @@ public final class DynamicIslandHook {
             return false;
         }
         try {
-            Field fInst = helperCls.getDeclaredField("j");
+            PluginCompatResolver.PluginSymbols sym = sPluginSym;
+            Field fInst = (sym != null && sym.sysUiStateSingletonField != null
+                    && sym.sysUiStateSingletonField.getDeclaringClass() == helperCls)
+                    ? sym.sysUiStateSingletonField
+                    : helperCls.getDeclaredField("j");
             fInst.setAccessible(true);
             Object helper = fInst.get(null);
             if (helper == null) {
                 return false;
             }
-            Method mPan = findMethod(helper.getClass(), "c");
+            Method mPan = (sym != null && sym.sysUiStatePanAodMethod != null
+                    && sym.sysUiStatePanAodMethod.getDeclaringClass().isInstance(helper))
+                    ? sym.sysUiStatePanAodMethod
+                    : findMethod(helper.getClass(), "c");
             Object res = mPan != null ? mPan.invoke(helper) : null;
             return Boolean.TRUE.equals(res);
         } catch (Throwable ignored) {
@@ -1037,7 +1167,11 @@ public final class DynamicIslandHook {
         }
         IN_DEFERRED_LIGHT_EFFECT.set(Boolean.TRUE);
         try {
-            Method mUpdate = findMethod(mgr.getClass(), "g");
+            PluginCompatResolver.PluginSymbols sym = sPluginSym;
+            Method mUpdate = (sym != null && sym.lightEffectUpdateMethod != null
+                    && sym.lightEffectUpdateMethod.getDeclaringClass().isInstance(mgr))
+                    ? sym.lightEffectUpdateMethod
+                    : findMethod(mgr.getClass(), "g");
             if (mUpdate != null) {
                 mUpdate.invoke(mgr);
             }
@@ -1155,6 +1289,19 @@ public final class DynamicIslandHook {
                             iv.invalidate();
                         }
                     }
+                    List<View> cardViews;
+                    synchronized (ACTIVE_CARD_VIEWS) {
+                        cardViews = ACTIVE_CARD_VIEWS.isEmpty()
+                                ? Collections.<View>emptyList()
+                                : new ArrayList<>(ACTIVE_CARD_VIEWS.keySet());
+                    }
+                    for (int i = 0, n = cardViews.size(); i < n; i++) {
+                        View cv = cardViews.get(i);
+                        if (cv != null && cv.isAttachedToWindow()) {
+                            syncTopCardContentBg(cv, null, cfg);
+                            cv.invalidate();
+                        }
+                    }
                     if (cfg.isFcColorEnabled() || cfg.isFcCustomMaskEnabled()) {
                         List<Object> vrms;
                         synchronized (VRM_TO_VIEW) {
@@ -1191,9 +1338,12 @@ public final class DynamicIslandHook {
         });
     }
 
-    private static boolean hookMultiLightDrawable(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookMultiLightDrawable(PluginCompatResolver.PluginSymbols sym,
+                                                  final ConfigStore.HookConfig cfg) {
         try {
-            Class<?> lightCls = XposedCompat.findClassIfExists(CLS_MULTI_LIGHT, pluginCl);
+            Class<?> lightCls = sym != null && sym.multiLightCls != null
+                    ? sym.multiLightCls
+                    : XposedCompat.findClassIfExists(CLS_MULTI_LIGHT, sLastPluginCl);
             if (lightCls == null) {
                 return false;
             }
@@ -1660,7 +1810,7 @@ public final class DynamicIslandHook {
             if (sec == null) {
                 continue;
             }
-            View mediaBg = readViewField(sec, "s");
+            View mediaBg = readPlayerSectionMediaBg(sec);
             if (mediaBg != null && mediaBg.isAttachedToWindow()) {
                 return true;
             }
@@ -1676,7 +1826,7 @@ public final class DynamicIslandHook {
             if (m0 == null) {
                 continue;
             }
-            View c = readViewField(m0, "c");
+            View c = readMiniSectionContainer(m0);
             if (c != null && c.isAttachedToWindow()) {
                 return true;
             }
@@ -1687,13 +1837,14 @@ public final class DynamicIslandHook {
                     ? Collections.emptyList()
                     : new ArrayList<>(ACTIVE_MEDIA_CAROUSELS.keySet());
         }
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
         for (int i = 0, n = carousels.size(); i < n; i++) {
             Object j1 = carousels.get(i);
             if (j1 == null) {
                 continue;
             }
-            View vp = readViewField(j1, "u");
-            Object adapter = readObjectField(j1, "v");
+            View vp = readResolvedViewField(j1, sym != null ? sym.mediaMultiVpField : null, "u");
+            Object adapter = readResolvedField(j1, sym != null ? sym.mediaMultiAdapterField : null, "v");
             Object countObj = invokeNoArg(adapter, "getItemCount");
             if (vp != null && vp.isAttachedToWindow()
                     && countObj instanceof Integer && ((Integer) countObj) > 0) {
@@ -1749,11 +1900,11 @@ public final class DynamicIslandHook {
             if (sec == null) {
                 continue;
             }
-            View mediaBg = readViewField(sec, "s");
+            View mediaBg = readPlayerSectionMediaBg(sec);
             if (mediaBg == null || !mediaBg.isAttachedToWindow()) {
                 continue;
             }
-            Object lightObj = readObjectField(mediaBg, "F");
+            Object lightObj = readMediaBgLight(mediaBg);
             Drawable lightDr = lightObj instanceof Drawable ? (Drawable) lightObj : null;
             LightBaseline bl = lightDr != null ? LIGHT_BASELINES.get(lightDr) : null;
             if (!isHostOnSelectedCarouselPage(mediaBg, bl)) {
@@ -1792,11 +1943,11 @@ public final class DynamicIslandHook {
             if (m0 == null) {
                 continue;
             }
-            View c = readViewField(m0, "c");
+            View c = readMiniSectionContainer(m0);
             if (c == null || !c.isAttachedToWindow()) {
                 continue;
             }
-            int argb = readArtColorsArgb(readObjectField(m0, "b"), "l");
+            int argb = readArtColorsArgb(readMiniSectionVm(m0), "l", "m");
             if (argb != 0) {
                 promotePrimaryMediaColor(null, c, argb, toRawMediaRgb(argb), effCfg);
                 return;
@@ -1828,13 +1979,18 @@ public final class DynamicIslandHook {
      * Hooks MediaPlayerMultiCardSection (j1) page selection and teardown so active media color
      * immediately tracks swipes across multiple players in ViewPager2 carousels.
      */
-    private static boolean hookMediaMultiCardSection(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookMediaMultiCardSection(PluginCompatResolver.PluginSymbols sym,
+                                                     final ConfigStore.HookConfig cfg) {
         try {
-            Class<?> multiCls = XposedCompat.findClassIfExists(CLS_MEDIA_MULTI_CARD_SECTION, pluginCl);
+            Class<?> multiCls = sym != null && sym.mediaMultiCardCls != null
+                    ? sym.mediaMultiCardCls
+                    : XposedCompat.findClassIfExists(CLS_MEDIA_MULTI_CARD_SECTION, sLastPluginCl);
             if (multiCls == null) {
                 return false;
             }
-            Method mSync = findMethod(multiCls, "w");
+            Method mSync = sym != null && sym.mediaMultiSyncMethod != null
+                    ? sym.mediaMultiSyncMethod
+                    : findMethod(multiCls, "w");
             if (mSync == null) {
                 return false;
             }
@@ -1849,7 +2005,9 @@ public final class DynamicIslandHook {
                     }
                 }
             });
-            Method mBind = findMethod(multiCls, "b");
+            Method mBind = sym != null && sym.mediaMultiBindMethod != null
+                    ? sym.mediaMultiBindMethod
+                    : findMethod(multiCls, "b");
             if (mBind != null) {
                 XposedCompat.hookMethod(mBind, new XC_MethodHook() {
                     @Override
@@ -1875,22 +2033,30 @@ public final class DynamicIslandHook {
                     }
                 });
             }
-            Class<?> adapterCls = XposedCompat.findClassIfExists(CLS_MEDIA_MULTI_ADAPTER, pluginCl);
+            Class<?> adapterCls = sym != null && sym.mediaMultiAdapterCls != null
+                    ? sym.mediaMultiAdapterCls
+                    : XposedCompat.findClassIfExists(CLS_MEDIA_MULTI_ADAPTER, sLastPluginCl);
             if (adapterCls != null) {
-                for (Method m : adapterCls.getDeclaredMethods()) {
-                    if ("b".equals(m.getName()) && m.getParameterTypes().length == 2) {
-                        XposedCompat.hookMethod(m, new XC_MethodHook() {
-                            @Override
-                            protected void afterHookedMethod(MethodHookParam param) {
-                                if (param.args.length > 0 && (param.args[0] == null
-                                        || (param.args[0] instanceof List && ((List<?>) param.args[0]).isEmpty()))) {
-                                    sLastMediaColorPromotedAtMs = 0L;
-                                }
-                                scheduleMediaColorReconcile(cfg);
-                            }
-                        });
-                        break;
+                Method mSubmit = sym != null ? sym.mediaMultiAdapterSubmitMethod : null;
+                if (mSubmit == null) {
+                    for (Method m : adapterCls.getDeclaredMethods()) {
+                        if ("b".equals(m.getName()) && m.getParameterTypes().length == 2) {
+                            mSubmit = m;
+                            break;
+                        }
                     }
+                }
+                if (mSubmit != null) {
+                    XposedCompat.hookMethod(mSubmit, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (param.args.length > 0 && (param.args[0] == null
+                                    || (param.args[0] instanceof List && ((List<?>) param.args[0]).isEmpty()))) {
+                                sLastMediaColorPromotedAtMs = 0L;
+                            }
+                            scheduleMediaColorReconcile(cfg);
+                        }
+                    });
                 }
             }
             return true;
@@ -1901,17 +2067,22 @@ public final class DynamicIslandHook {
     }
 
     /**
-     * Hooks MediaPlayerSection (x1) color sync and lifecycle so album art colors are still
-     * captured from J0.O (ArtColors) even when system Flowing Contour / Highlight is disabled.
+     * Hooks MediaPlayerSection (x1 / g2) color sync and lifecycle so album art colors are still
+     * captured from O (ArtColors) even when system Flowing Contour / Highlight is disabled.
      */
-    private static boolean hookMediaPlayerSection(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookMediaPlayerSection(final PluginCompatResolver.PluginSymbols sym,
+                                                  final ConfigStore.HookConfig cfg) {
         try {
-            Class<?> secCls = XposedCompat.findClassIfExists(CLS_MEDIA_PLAYER_SECTION, pluginCl);
+            Class<?> secCls = sym != null && sym.mediaPlayerSectionCls != null
+                    ? sym.mediaPlayerSectionCls
+                    : XposedCompat.findClassIfExists(CLS_MEDIA_PLAYER_SECTION, sLastPluginCl);
             if (secCls == null) {
                 return false;
             }
             boolean hooked = false;
-            Method mSyncLight = findMethod(secCls, "s", secCls);
+            Method mSyncLight = sym != null && sym.mediaPlayerSyncStaticMethod != null
+                    ? sym.mediaPlayerSyncStaticMethod
+                    : findMethod(secCls, "s", secCls);
             if (mSyncLight != null) {
                 XposedCompat.hookMethod(mSyncLight, new XC_MethodHook() {
                     @Override
@@ -1922,8 +2093,25 @@ public final class DynamicIslandHook {
                     }
                 });
                 hooked = true;
+            } else {
+                Method mSyncInst = sym != null && sym.mediaPlayerSyncInstanceMethod != null
+                        ? sym.mediaPlayerSyncInstanceMethod
+                        : findMethod(secCls, "Q");
+                if (mSyncInst != null) {
+                    XposedCompat.hookMethod(mSyncInst, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (param.thisObject != null) {
+                                syncMediaSectionColor(param.thisObject, cfg, false);
+                            }
+                        }
+                    });
+                    hooked = true;
+                }
             }
-            Method mSeekColor = findMethod(secCls, "O");
+            Method mSeekColor = sym != null && sym.mediaPlayerSeekColorMethod != null
+                    ? sym.mediaPlayerSeekColorMethod
+                    : findMethod(secCls, "O");
             if (mSeekColor != null) {
                 XposedCompat.hookMethod(mSeekColor, new XC_MethodHook() {
                     @Override
@@ -1935,7 +2123,9 @@ public final class DynamicIslandHook {
                 });
                 hooked = true;
             }
-            Method mBind = findMethod(secCls, "b");
+            Method mBind = sym != null && sym.mediaPlayerBindMethod != null
+                    ? sym.mediaPlayerBindMethod
+                    : findMethod(secCls, "b");
             if (mBind != null) {
                 XposedCompat.hookMethod(mBind, new XC_MethodHook() {
                     @Override
@@ -1955,11 +2145,11 @@ public final class DynamicIslandHook {
                         if (param.thisObject != null) {
                             ACTIVE_MEDIA_SECTIONS.remove(param.thisObject);
                         }
-                        View mediaBg = readViewField(param.thisObject, "s");
+                        View mediaBg = readPlayerSectionMediaBg(param.thisObject);
                         if (mediaBg != null) {
                             ACTIVE_MEDIA_HOSTS.remove(mediaBg);
                             MEDIA_BG_TO_SECTION.remove(mediaBg);
-                            Object lightObj = readObjectField(mediaBg, "F");
+                            Object lightObj = readMediaBgLight(mediaBg);
                             if (lightObj != null) {
                                 ACTIVE_MEDIA_LIGHT_DRAWABLES.remove(lightObj);
                                 LIGHT_COVER_COLOR.remove(lightObj);
@@ -1983,12 +2173,15 @@ public final class DynamicIslandHook {
     }
 
     /**
-     * Hooks MediaMiniPlayerSection (M0) as a fallback color source when no full media card
+     * Hooks MediaMiniPlayerSection (M0 / a2) as a fallback color source when no full media card
      * surface is currently visible and selected.
      */
-    private static boolean hookMediaMiniSection(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookMediaMiniSection(final PluginCompatResolver.PluginSymbols sym,
+                                                final ConfigStore.HookConfig cfg) {
         try {
-            Class<?> miniCls = XposedCompat.findClassIfExists(CLS_MEDIA_MINI_SECTION, pluginCl);
+            Class<?> miniCls = sym != null && sym.mediaMiniSectionCls != null
+                    ? sym.mediaMiniSectionCls
+                    : XposedCompat.findClassIfExists(CLS_MEDIA_MINI_SECTION, sLastPluginCl);
             if (miniCls == null) {
                 return false;
             }
@@ -2001,23 +2194,27 @@ public final class DynamicIslandHook {
                     sEverTrackedMediaSurface = true;
                     sLastHookConfig = cfg;
                     ACTIVE_MINI_SECTIONS.put(param.thisObject, Boolean.TRUE);
-                    View container = readViewField(param.thisObject, "c");
+                    View container = readMiniSectionContainer(param.thisObject);
                     registerMediaViewAttachListener(container);
                     if (hasVisibleSelectedMediaSurface(null, null)) {
                         return;
                     }
-                    int argb = readArtColorsArgb(readObjectField(param.thisObject, "b"), "l");
+                    int argb = readArtColorsArgb(readMiniSectionVm(param.thisObject), "l", "m");
                     if (argb != 0) {
                         promotePrimaryMediaColor(null, container, argb, toRawMediaRgb(argb), cfg);
                     }
                 }
             };
-            Method mApply = findMethod(miniCls, "m");
+            Method mApply = sym != null && sym.mediaMiniApplyMethod != null
+                    ? sym.mediaMiniApplyMethod
+                    : findMethod(miniCls, "m");
             if (mApply == null) {
                 return false;
             }
             XposedCompat.hookMethod(mApply, miniActiveHook);
-            Method mBind = findMethod(miniCls, "b");
+            Method mBind = sym != null && sym.mediaMiniBindMethod != null
+                    ? sym.mediaMiniBindMethod
+                    : findMethod(miniCls, "b");
             if (mBind != null) {
                 XposedCompat.hookMethod(mBind, miniActiveHook);
             }
@@ -2028,7 +2225,8 @@ public final class DynamicIslandHook {
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (param.thisObject != null) {
                             ACTIVE_MINI_SECTIONS.remove(param.thisObject);
-                            Object lightObj = readObjectField(param.thisObject, "p");
+                            Object lightObj = readResolvedField(
+                                    param.thisObject, sym != null ? sym.mediaMiniLightField : null, "p");
                             if (lightObj != null) {
                                 LIGHT_COVER_COLOR.remove(lightObj);
                                 ACTIVE_LOCK_LIGHT_DRAWABLES.remove(lightObj);
@@ -2057,10 +2255,8 @@ public final class DynamicIslandHook {
             }
         }
         if (section != null) {
-            Object vm = readObjectField(section, "l");
-            Object vHolder = readObjectField(vm, "V");
-            Object vFlow = readObjectField(vHolder, "b");
-            Object vVal = invokeNoArg(vFlow, "getValue");
+            Object vm = readPlayerSectionVm(section);
+            Object vVal = readStateFlowValue(readObjectField(vm, "V"));
             if (vVal instanceof Boolean) {
                 return ((Boolean) vVal) ? "MP_Notification" : "MP_StatusBar";
             }
@@ -2074,11 +2270,11 @@ public final class DynamicIslandHook {
         if (section == null || cfg == null) {
             return;
         }
-        View mediaBg = readViewField(section, "s");
+        View mediaBg = readPlayerSectionMediaBg(section);
         if (mediaBg == null) {
             return;
         }
-        Object lightObj = readObjectField(mediaBg, "F");
+        Object lightObj = readMediaBgLight(mediaBg);
         Drawable lightDr = lightObj instanceof Drawable ? (Drawable) lightObj : null;
         String name = resolveMediaSectionName(section, mediaBg, lightDr);
         if ("MP_MiniCard".equals(name)) {
@@ -2107,10 +2303,23 @@ public final class DynamicIslandHook {
         }
     }
 
-    private static boolean hookTransitionAnimatorFragments(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static float readResolvedFloatField(Object obj, Field resolved, String fallbackField, float defVal) {
+        if (obj != null && resolved != null && resolved.getDeclaringClass().isInstance(obj)) {
+            try {
+                return resolved.getFloat(obj);
+            } catch (Throwable ignored) {
+            }
+        }
+        return readFloatField(obj, fallbackField, defVal);
+    }
+
+    private static boolean hookTransitionAnimatorFragments(final PluginCompatResolver.PluginSymbols sym,
+                                                         final ConfigStore.HookConfig cfg) {
         boolean hooked = false;
         try {
-            Class<?> fragCls = XposedCompat.findClassIfExists(CLS_ANIM_FRAGMENT, pluginCl);
+            final Class<?> fragCls = sym != null && sym.animFragmentCls != null
+                    ? sym.animFragmentCls
+                    : XposedCompat.findClassIfExists(CLS_ANIM_FRAGMENT, sLastPluginCl);
             if (fragCls != null) {
                 Constructor<?> ctor = null;
                 for (Constructor<?> c : fragCls.getDeclaredConstructors()) {
@@ -2169,8 +2378,11 @@ public final class DynamicIslandHook {
                                 return;
                             }
                             try {
-                                Field fInterp = param.thisObject.getClass().getDeclaredField("i");
-                                if (PathInterpolator.class.isAssignableFrom(fInterp.getType())) {
+                                Field fInterp = sym != null ? sym.animFragmentInterpField : null;
+                                if (fInterp == null) {
+                                    fInterp = param.thisObject.getClass().getDeclaredField("i");
+                                }
+                                if (TimeInterpolator.class.isAssignableFrom(fInterp.getType())) {
                                     fInterp.setAccessible(true);
                                     PathInterpolator interp = (startA > endA)
                                             ? new PathInterpolator(0.15f, 0.0f, 0.45f, 1.0f)
@@ -2184,11 +2396,13 @@ public final class DynamicIslandHook {
                     hooked = true;
                 }
 
-                Method mBuildAnim = null;
-                for (Method m : fragCls.getDeclaredMethods()) {
-                    if ("g".equals(m.getName()) && m.getParameterTypes().length == 1) {
-                        mBuildAnim = m;
-                        break;
+                Method mBuildAnim = sym != null ? sym.animFragmentBuildMethod : null;
+                if (mBuildAnim == null) {
+                    for (Method m : fragCls.getDeclaredMethods()) {
+                        if ("g".equals(m.getName()) && m.getParameterTypes().length == 1) {
+                            mBuildAnim = m;
+                            break;
+                        }
                     }
                 }
                 if (mBuildAnim != null) {
@@ -2198,18 +2412,19 @@ public final class DynamicIslandHook {
                             if (param.thisObject == null || !cfg.isFcEnabled()) {
                                 return;
                             }
-                            Object kindObj = readObjectField(param.thisObject, "d");
-                            if (!(kindObj instanceof Integer) || ((Integer) kindObj) != 4) {
-                                return;
-                            }
-                            Object drawableObj = readObjectField(param.thisObject, "e");
+                            Object drawableObj = readResolvedField(
+                                    param.thisObject,
+                                    sym != null ? sym.animFragmentTargetField : null,
+                                    "e");
                             Object res = param.getResult();
                             if (!(drawableObj instanceof ColorDrawable) || !(res instanceof ValueAnimator)) {
                                 return;
                             }
                             final ColorDrawable cd = (ColorDrawable) drawableObj;
-                            final float startA = readFloatField(param.thisObject, "f", 0.0f);
-                            final float endA = readFloatField(param.thisObject, "g", 0.0f);
+                            final float startA = readResolvedFloatField(
+                                    param.thisObject, sym != null ? sym.animFragmentStartField : null, "f", 0.0f);
+                            final float endA = readResolvedFloatField(
+                                    param.thisObject, sym != null ? sym.animFragmentEndField : null, "g", 0.0f);
                             final boolean collapsing = endA > startA;
                             ValueAnimator va = (ValueAnimator) res;
                             va.removeAllUpdateListeners();
@@ -2267,24 +2482,39 @@ public final class DynamicIslandHook {
         }
 
         try {
-            Class<?> helperCls = XposedCompat.findClassIfExists(CLS_SCENE_BUILDER_HELPER, pluginCl);
+            Class<?> helperCls = sym != null && sym.sceneBuilderCls != null
+                    ? sym.sceneBuilderCls
+                    : XposedCompat.findClassIfExists(CLS_SCENE_BUILDER_HELPER, sLastPluginCl);
+            final Class<?> targetFragCls = sym != null ? sym.animFragmentCls : null;
             if (helperCls != null) {
-                XposedCompat.hookAllMethods(helperCls, "P", new XC_MethodHook() {
+                XC_MethodHook delayHook = new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         if (!cfg.isFcEnabled() || param.args.length < 2
                                 || param.args[0] == null || !(param.args[1] instanceof Long)) {
                             return;
                         }
-                        if (!CLS_ANIM_FRAGMENT.equals(param.args[0].getClass().getName())) {
+                        if (targetFragCls != null) {
+                            if (!targetFragCls.isInstance(param.args[0])) {
+                                return;
+                            }
+                        } else if (!CLS_ANIM_FRAGMENT.equals(param.args[0].getClass().getName())) {
                             return;
                         }
-                        Object kind = readObjectField(param.args[0], "d");
-                        if (kind instanceof Integer && ((Integer) kind) == 4 && ((Long) param.args[1]) > 0L) {
+                        Object targetObj = readResolvedField(
+                                param.args[0],
+                                sym != null ? sym.animFragmentTargetField : null,
+                                "e");
+                        if (targetObj instanceof ColorDrawable && ((Long) param.args[1]) > 0L) {
                             param.args[1] = 0L;
                         }
                     }
-                });
+                };
+                if (sym != null && sym.sceneBuilderDelayMethod != null) {
+                    XposedCompat.hookMethod(sym.sceneBuilderDelayMethod, delayHook);
+                } else {
+                    XposedCompat.hookAllMethods(helperCls, "P", delayHook);
+                }
                 hooked = true;
             }
         } catch (Throwable t) {
@@ -2302,7 +2532,10 @@ public final class DynamicIslandHook {
         ClassLoader cl = pluginCl != null ? pluginCl : sLastPluginCl;
         if (cl != null) {
             try {
-                Class<?> dCls = XposedCompat.findClassIfExists("com.oplus.systemui.plugins.seedling.util.d", cl);
+                PluginCompatResolver.PluginSymbols sym = sPluginSym;
+                Class<?> dCls = sym != null && sym.blurRadiusHelperCls != null
+                        ? sym.blurRadiusHelperCls
+                        : XposedCompat.findClassIfExists("com.oplus.systemui.plugins.seedling.util.d", cl);
                 if (dCls != null) {
                     Field f = dCls.getDeclaredField("a");
                     f.setAccessible(true);
@@ -2406,9 +2639,11 @@ public final class DynamicIslandHook {
         }
     }
 
-    private static boolean hookBlurBackends(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookBlurBackends(ClassLoader pluginCl,
+                                            PluginCompatResolver.PluginSymbols sym,
+                                            final ConfigStore.HookConfig cfg) {
         boolean any = false;
-        Class<?> vrmCls = findVrmClassFromPlugin(pluginCl);
+        Class<?> vrmCls = findVrmClassFromPlugin(pluginCl, sym);
         if (vrmCls != null) {
             any |= hookViewRootManagerClass(vrmCls, cfg);
         }
@@ -2425,7 +2660,14 @@ public final class DynamicIslandHook {
         return any;
     }
 
-    private static Class<?> findVrmClassFromPlugin(ClassLoader pluginCl) {
+    private static Class<?> findVrmClassFromPlugin(ClassLoader pluginCl,
+                                                   PluginCompatResolver.PluginSymbols sym) {
+        if (sym != null && sym.backgroundHelperMethod != null) {
+            Class<?>[] pts = sym.backgroundHelperMethod.getParameterTypes();
+            if (pts.length >= 2 && pts[1] != null && pts[1].getName().endsWith(".ViewRootManager")) {
+                return pts[1];
+            }
+        }
         try {
             Class<?> helperCls = XposedCompat.findClassIfExists(CLS_BG_HELPER, pluginCl);
             if (helperCls != null) {
@@ -2904,19 +3146,25 @@ public final class DynamicIslandHook {
         return origColor;
     }
 
-    private static boolean hookBackgroundHelper(final ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookBackgroundHelper(final ClassLoader pluginCl,
+                                                final PluginCompatResolver.PluginSymbols sym,
+                                                final ConfigStore.HookConfig cfg) {
         try {
-            Class<?> helperCls = XposedCompat.findClassIfExists(CLS_BG_HELPER, pluginCl);
+            Class<?> helperCls = sym != null && sym.backgroundHelperCls != null
+                    ? sym.backgroundHelperCls
+                    : XposedCompat.findClassIfExists(CLS_BG_HELPER, pluginCl);
             if (helperCls == null) {
                 return false;
             }
-            Method targetB = null;
-            for (Method m : helperCls.getDeclaredMethods()) {
-                if ("b".equals(m.getName()) && m.getParameterTypes().length == 3) {
-                    Class<?>[] pts = m.getParameterTypes();
-                    if (View.class.isAssignableFrom(pts[0])) {
-                        targetB = m;
-                        break;
+            Method targetB = sym != null ? sym.backgroundHelperMethod : null;
+            if (targetB == null) {
+                for (Method m : helperCls.getDeclaredMethods()) {
+                    if ("b".equals(m.getName()) && m.getParameterTypes().length == 3) {
+                        Class<?>[] pts = m.getParameterTypes();
+                        if (View.class.isAssignableFrom(pts[0])) {
+                            targetB = m;
+                            break;
+                        }
                     }
                 }
             }
@@ -3020,9 +3268,12 @@ public final class DynamicIslandHook {
                 | (((bw & 0xFFFFL) << 16) | (bh & 0xFFFFL));
     }
 
-    private static boolean hookGradientOverlayDrawable(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookGradientOverlayDrawable(PluginCompatResolver.PluginSymbols sym,
+                                                       final ConfigStore.HookConfig cfg) {
         try {
-            Class<?> gradCls = XposedCompat.findClassIfExists(CLS_GRAD_DRAWABLE, pluginCl);
+            Class<?> gradCls = sym != null && sym.gradDrawableCls != null
+                    ? sym.gradDrawableCls
+                    : XposedCompat.findClassIfExists(CLS_GRAD_DRAWABLE, sLastPluginCl);
             if (gradCls == null) {
                 return false;
             }
@@ -3060,7 +3311,9 @@ public final class DynamicIslandHook {
                     }
                 });
             }
-            Method mSize = XposedCompat.findDeclaredMethod(gradCls, "a", int.class, int.class);
+            Method mSize = sym != null && sym.gradDrawableResizeMethod != null
+                    ? sym.gradDrawableResizeMethod
+                    : XposedCompat.findDeclaredMethod(gradCls, "a", int.class, int.class);
             if (mSize != null) {
                 XposedCompat.hookMethod(mSize, new XC_MethodHook() {
                     @Override
@@ -3195,9 +3448,13 @@ public final class DynamicIslandHook {
         }
     }
 
-    private static boolean hookInstantContainer(ClassLoader pluginCl, final ConfigStore.HookConfig cfg) {
+    private static boolean hookInstantContainer(ClassLoader pluginCl,
+                                                PluginCompatResolver.PluginSymbols sym,
+                                                final ConfigStore.HookConfig cfg) {
         try {
-            Class<?> cls = XposedCompat.findClassIfExists(CLS_INSTANT, pluginCl);
+            Class<?> cls = sym != null && sym.instantContainerCls != null
+                    ? sym.instantContainerCls
+                    : XposedCompat.findClassIfExists(CLS_INSTANT, pluginCl);
             if (cls == null) {
                 return false;
             }
@@ -3223,7 +3480,14 @@ public final class DynamicIslandHook {
             };
             XposedCompat.hookAllMethods(cls, "onAttachedToWindow", instantHook);
             XposedCompat.hookAllMethods(cls, "setBackground", instantHook);
-            XposedCompat.hookAllMethods(cls, "u", instantHook);
+            Method mU = XposedCompat.findDeclaredMethod(cls, "u");
+            if (mU != null && mU.getReturnType() == void.class) {
+                XposedCompat.hookMethod(mU, instantHook);
+            }
+            Method mV = XposedCompat.findDeclaredMethod(cls, "v");
+            if (mV != null && mV.getReturnType() == void.class) {
+                XposedCompat.hookMethod(mV, instantHook);
+            }
             Method mDispatch = XposedCompat.findDeclaredMethod(cls, "dispatchDraw", Canvas.class);
             if (mDispatch != null) {
                 XposedCompat.hookDirect(mDispatch, new XposedInterface.Hooker() {
@@ -3240,7 +3504,9 @@ public final class DynamicIslandHook {
                     }
                 });
             }
-            Method mUpdateBg = XposedCompat.findDeclaredMethod(cls, "p", View.class, Rect.class, float.class, int.class, int.class);
+            Method mUpdateBg = sym != null && sym.instantUpdateBgMethod != null
+                    ? sym.instantUpdateBgMethod
+                    : XposedCompat.findDeclaredMethod(cls, "p", View.class, Rect.class, float.class, int.class, int.class);
             if (mUpdateBg != null) {
                 XposedCompat.hookMethod(mUpdateBg, new XC_MethodHook() {
                     @Override
@@ -3346,7 +3612,30 @@ public final class DynamicIslandHook {
             ensureVrmSynced(vrm, cfg);
             synced = LAST_VRM_HASH.get(vrm) != null;
         }
-        View instantView = readViewField(container, "g");
+        View instantView = null;
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
+        if (sym != null && sym.instantViewGetter != null
+                && sym.instantViewGetter.getDeclaringClass().isInstance(container)) {
+            try {
+                Object res = sym.instantViewGetter.invoke(container);
+                if (res instanceof View) {
+                    instantView = (View) res;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (instantView == null) {
+            Object getterObj = invokeNoArg(container, "getInstantView");
+            if (getterObj instanceof View) {
+                instantView = (View) getterObj;
+            }
+        }
+        if (instantView == null && sym != null && sym.instantViewFallbackField != null) {
+            instantView = readResolvedViewField(container, sym.instantViewFallbackField, null);
+        }
+        if (instantView == null) {
+            instantView = readViewField(container, "g");
+        }
         if (instantView != null) {
             TAGGED_ISLAND_VIEW.put(instantView, Boolean.TRUE);
             patchViewBackgroundLayers(instantView, cfg);
@@ -4198,14 +4487,42 @@ public final class DynamicIslandHook {
             }
         }
         GradReflection res = null;
-        if (shaderField != null && finalIntFields.size() == 3) {
-            if (widthField == null && mutableIntFields.size() >= 1) {
-                widthField = mutableIntFields.get(0);
+        if (shaderField != null) {
+            Field[] colorFields = null;
+            if (finalIntFields.size() == 3) {
+                colorFields = finalIntFields.toArray(new Field[3]);
+            } else if (mutableIntFields.size() >= 3) {
+                List<Field> ordered = new ArrayList<>(3);
+                for (String preferred : new String[]{"a", "b", "c"}) {
+                    for (Field f : mutableIntFields) {
+                        if (preferred.equals(f.getName())) {
+                            ordered.add(f);
+                            break;
+                        }
+                    }
+                }
+                for (Field f : mutableIntFields) {
+                    if (ordered.size() >= 3) {
+                        break;
+                    }
+                    if (!ordered.contains(f)) {
+                        ordered.add(f);
+                    }
+                }
+                if (ordered.size() == 3) {
+                    colorFields = ordered.toArray(new Field[3]);
+                    mutableIntFields.removeAll(ordered);
+                }
             }
-            if (heightField == null && mutableIntFields.size() >= 2) {
-                heightField = mutableIntFields.get(1);
+            if (colorFields != null) {
+                if (widthField == null && mutableIntFields.size() >= 1) {
+                    widthField = mutableIntFields.get(0);
+                }
+                if (heightField == null && mutableIntFields.size() >= 2) {
+                    heightField = mutableIntFields.get(1);
+                }
+                res = new GradReflection(shaderField, paintField, colorFields, widthField, heightField);
             }
-            res = new GradReflection(shaderField, paintField, finalIntFields.toArray(new Field[3]), widthField, heightField);
         }
         GRAD_REF_CACHE.putIfAbsent(cls, res != null ? res : MISSING);
         return res;
@@ -4399,7 +4716,7 @@ public final class DynamicIslandHook {
 
         Path clipPath = readSmoothPath(drawable);
         Rect pathRect = readSmoothPathRect(drawable);
-        Object curTriple = readObjectField(drawable, "e");
+        Object curTriple = readCornerTriple(drawable);
         Object prevTriple = LAST_PATH_TRIPLE.get(drawable);
         boolean tripleChanged = curTriple != null && prevTriple != null && !curTriple.equals(prevTriple);
         if (tripleChanged && pathRect != null) {
@@ -4512,6 +4829,34 @@ public final class DynamicIslandHook {
         return fv instanceof Number ? (Number) fv : null;
     }
 
+    private static Object readCornerTriple(Drawable drawable) {
+        if (drawable == null) {
+            return null;
+        }
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
+        if (sym != null && sym.gradTripleField != null
+                && sym.gradTripleField.getDeclaringClass().isInstance(drawable)) {
+            try {
+                return sym.gradTripleField.get(drawable);
+            } catch (Throwable ignored) {
+            }
+        }
+        Object val = readObjectField(drawable, "e");
+        if (val != null) {
+            return val;
+        }
+        for (Field f : drawable.getClass().getDeclaredFields()) {
+            if (!Modifier.isStatic(f.getModifiers()) && "kotlin.Triple".equals(f.getType().getName())) {
+                try {
+                    f.setAccessible(true);
+                    return f.get(drawable);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return null;
+    }
+
     private static float[] extractCornerConfig(Drawable drawable, int w, int h) {
         float cornerType = 2.0f;
         float radius = Math.min(w, h) * 0.25f;
@@ -4520,7 +4865,7 @@ public final class DynamicIslandHook {
         boolean gotType = false;
         boolean gotWeight = false;
         try {
-            Object triple = readObjectField(drawable, "e");
+            Object triple = readCornerTriple(drawable);
             if (triple != null) {
                 Number nType = readTripleNumber(triple, "d", "getFirst", "first");
                 if (nType != null) {
@@ -4578,13 +4923,30 @@ public final class DynamicIslandHook {
 
     private static Path readSmoothPath(Drawable drawable) {
         try {
+            PluginCompatResolver.PluginSymbols sym = sPluginSym;
+            if (sym != null && sym.gradPathField != null
+                    && sym.gradPathField.getDeclaringClass().isInstance(drawable)) {
+                Object val = sym.gradPathField.get(drawable);
+                if (val instanceof Path) {
+                    return (Path) val;
+                }
+            }
             Field f = sSmoothPathField;
-            if (f == null) {
-                f = drawable.getClass().getDeclaredField("g");
-                if (!Path.class.isAssignableFrom(f.getType())) {
+            if (f == null || !f.getDeclaringClass().isInstance(drawable)) {
+                f = findFieldCached(drawable.getClass(), "g");
+                if (f == null || !Path.class.isAssignableFrom(f.getType())) {
+                    f = null;
+                    for (Field df : drawable.getClass().getDeclaredFields()) {
+                        if (!Modifier.isStatic(df.getModifiers()) && Path.class.isAssignableFrom(df.getType())) {
+                            df.setAccessible(true);
+                            f = df;
+                            break;
+                        }
+                    }
+                }
+                if (f == null) {
                     return null;
                 }
-                f.setAccessible(true);
                 sSmoothPathField = f;
             }
             Object val = f.get(drawable);
@@ -4596,13 +4958,30 @@ public final class DynamicIslandHook {
 
     private static Rect readSmoothPathRect(Drawable drawable) {
         try {
+            PluginCompatResolver.PluginSymbols sym = sPluginSym;
+            if (sym != null && sym.gradRectField != null
+                    && sym.gradRectField.getDeclaringClass().isInstance(drawable)) {
+                Object val = sym.gradRectField.get(drawable);
+                if (val instanceof Rect) {
+                    return (Rect) val;
+                }
+            }
             Field f = sSmoothPathRectField;
-            if (f == null) {
-                f = drawable.getClass().getDeclaredField("h");
-                if (!Rect.class.isAssignableFrom(f.getType())) {
+            if (f == null || !f.getDeclaringClass().isInstance(drawable)) {
+                f = findFieldCached(drawable.getClass(), "h");
+                if (f == null || !Rect.class.isAssignableFrom(f.getType())) {
+                    f = null;
+                    for (Field df : drawable.getClass().getDeclaredFields()) {
+                        if (!Modifier.isStatic(df.getModifiers()) && Rect.class.isAssignableFrom(df.getType())) {
+                            df.setAccessible(true);
+                            f = df;
+                            break;
+                        }
+                    }
+                }
+                if (f == null) {
                     return null;
                 }
-                f.setAccessible(true);
                 sSmoothPathRectField = f;
             }
             Object val = f.get(drawable);
@@ -4841,7 +5220,7 @@ public final class DynamicIslandHook {
                     if (sec == null) {
                         continue;
                     }
-                    Object lightObj = readObjectField(mediaBg, "F");
+                    Object lightObj = readMediaBgLight(mediaBg);
                     Drawable lightDr = lightObj instanceof Drawable ? (Drawable) lightObj : null;
                     int[] colors = new int[2];
                     extractMediaColorFromSection(sec, lightDr, colors);
@@ -4888,7 +5267,8 @@ public final class DynamicIslandHook {
         if (j1Obj == null || cfg == null) {
             return;
         }
-        Object vpObj = readObjectField(j1Obj, "u");
+        PluginCompatResolver.PluginSymbols sym = sPluginSym;
+        Object vpObj = readResolvedField(j1Obj, sym != null ? sym.mediaMultiVpField : null, "u");
         if (!(vpObj instanceof View)) {
             return;
         }
@@ -4898,15 +5278,27 @@ public final class DynamicIslandHook {
             return;
         }
         int curIdx = (Integer) curObj;
-        Object adapter = readObjectField(j1Obj, "v");
-        Object vh = adapter != null ? invokeOneArg(adapter, "a", int.class, curIdx) : null;
+        Object adapter = readResolvedField(j1Obj, sym != null ? sym.mediaMultiAdapterField : null, "v");
+        Object vh = null;
+        if (adapter != null) {
+            if (sym != null && sym.mediaMultiAdapterGetItemMethod != null
+                    && sym.mediaMultiAdapterGetItemMethod.getDeclaringClass().isInstance(adapter)) {
+                try {
+                    vh = sym.mediaMultiAdapterGetItemMethod.invoke(adapter, curIdx);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (vh == null) {
+                vh = invokeOneArg(adapter, "a", int.class, curIdx);
+            }
+        }
         if (vh == null && vp instanceof ViewGroup && ((ViewGroup) vp).getChildCount() > 0) {
             View rv = ((ViewGroup) vp).getChildAt(0);
             vh = invokeOneArg(rv, "findViewHolderForAdapterPosition", int.class, curIdx);
         }
-        Object section = readObjectField(vh, "b");
-        View mediaBg = readViewField(section, "s");
-        Object lightObj = readObjectField(mediaBg, "F");
+        Object section = readResolvedField(vh, sym != null ? sym.mediaMultiVhSectionField : null, "b");
+        View mediaBg = readPlayerSectionMediaBg(section);
+        Object lightObj = readMediaBgLight(mediaBg);
         Drawable lightDr = lightObj instanceof Drawable ? (Drawable) lightObj : null;
         if (section == null || mediaBg == null) {
             scheduleCarouselSyncRetry(j1Obj, cfg, fromPageSelect, retryCount);
@@ -5022,9 +5414,13 @@ public final class DynamicIslandHook {
             }
         }
         if (pagePos < 0) {
+            PluginCompatResolver.PluginSymbols sym = sPluginSym;
             Object vh = invokeOneArg(rv, "getChildViewHolder", View.class, pageItem);
-            Object sec = readObjectField(vh, "b");
+            Object sec = readResolvedField(vh, sym != null ? sym.mediaMultiVhSectionField : null, "b");
             pagePos = readIntField(sec, "p0", -1);
+            if (pagePos < 0) {
+                pagePos = readIntField(sec, "o0", -1);
+            }
         }
         return pagePos >= 0 && pagePos == currentItem;
     }
@@ -5112,7 +5508,7 @@ public final class DynamicIslandHook {
                 if (requiredNameOrNull != null && !requiredNameOrNull.equals(entryName)) {
                     continue;
                 }
-                Object lightObj = readObjectField(h, "F");
+                Object lightObj = readMediaBgLight(h);
                 LightBaseline bl = (lightObj instanceof Drawable) ? LIGHT_BASELINES.get(lightObj) : null;
                 if (isHostOnSelectedCarouselPage(h, bl)) {
                     return true;
@@ -5122,19 +5518,46 @@ public final class DynamicIslandHook {
         return false;
     }
 
-    private static int readArtColorsArgb(Object vm, String holderField) {
-        if (vm == null) {
+    private static Object readStateFlowValue(Object holder) {
+        if (holder == null) {
+            return null;
+        }
+        Object direct = invokeNoArg(holder, "getValue");
+        if (direct != null) {
+            return direct;
+        }
+        Object innerB = readObjectField(holder, "b");
+        if (innerB != null) {
+            Object valB = invokeNoArg(innerB, "getValue");
+            if (valB != null) {
+                return valB;
+            }
+        }
+        Object innerC = readObjectField(holder, "c");
+        return innerC != null ? invokeNoArg(innerC, "getValue") : null;
+    }
+
+    private static int readArtColorsArgb(Object vm, String... holderFields) {
+        if (vm == null || holderFields == null) {
             return 0;
         }
-        Object holder = readObjectField(vm, holderField);
-        Object flow = readObjectField(holder, "b");
-        Object model = invokeNoArg(flow, "getValue");
-        Object aObj = readObjectField(model, "a");
-        if (aObj instanceof Integer) {
-            int argb = (Integer) aObj;
-            int rgb = argb & 0x00FFFFFF;
-            if (rgb != 0 && rgb != 0x00FFFFFF) {
-                return argb;
+        for (String holderField : holderFields) {
+            Object holder = readObjectField(vm, holderField);
+            Object model = readStateFlowValue(holder);
+            if (model == null) {
+                continue;
+            }
+            Field fA = findFieldCached(model.getClass(), "a");
+            if (fA == null || fA.getType() != int.class) {
+                continue;
+            }
+            try {
+                int argb = fA.getInt(model);
+                int rgb = argb & 0x00FFFFFF;
+                if (rgb != 0 && rgb != 0x00FFFFFF) {
+                    return argb;
+                }
+            } catch (Throwable ignored) {
             }
         }
         return 0;
@@ -5145,7 +5568,7 @@ public final class DynamicIslandHook {
         outArgbAndRaw[1] = 0;
         int argb = 0;
         if (section != null) {
-            int vmArgb = readArtColorsArgb(readObjectField(section, "l"), "O");
+            int vmArgb = readArtColorsArgb(readPlayerSectionVm(section), "O");
             if (vmArgb != 0) {
                 argb = vmArgb;
                 if (lightDr != null) {
@@ -5443,15 +5866,14 @@ public final class DynamicIslandHook {
         for (int i = 0, n = cache.mediaBgRefs.size(); i < n; i++) {
             View v = cache.mediaBgRefs.get(i).get();
             if (v != null && v.getVisibility() == View.VISIBLE
-                    && isMultiLightActive(readObjectField(v, "F"))) {
+                    && isMultiLightActive(readMediaBgLight(v))) {
                 return true;
             }
         }
         for (int i = 0, n = cache.pageBgRefs.size(); i < n; i++) {
             View v = cache.pageBgRefs.get(i).get();
             if (v != null && v.getVisibility() == View.VISIBLE) {
-                Object wrapper = readObjectField(v, "b");
-                if (isMultiLightActive(readObjectField(wrapper, "c"))) {
+                if (isMultiLightActive(readPageBgLight(v))) {
                     return true;
                 }
             }
@@ -5467,7 +5889,7 @@ public final class DynamicIslandHook {
         for (int i = 0, n = cache.mediaBgRefs.size(); i < n; i++) {
             View v = cache.mediaBgRefs.get(i).get();
             if (v != null) {
-                Object d = readObjectField(v, "F");
+                Object d = readMediaBgLight(v);
                 if (d instanceof Drawable) {
                     ((Drawable) d).invalidateSelf();
                 }
@@ -5477,8 +5899,7 @@ public final class DynamicIslandHook {
         for (int i = 0, n = cache.pageBgRefs.size(); i < n; i++) {
             View v = cache.pageBgRefs.get(i).get();
             if (v != null) {
-                Object w = readObjectField(v, "b");
-                Object d = readObjectField(w, "c");
+                Object d = readPageBgLight(v);
                 if (d instanceof Drawable) {
                     ((Drawable) d).invalidateSelf();
                 }
@@ -5841,11 +6262,15 @@ public final class DynamicIslandHook {
         int lastAppliedKey;
     }
 
-    private static boolean hookCardViewLifecycle(ClassLoader pluginCl, ConfigStore.HookConfig cfg) {
+    private static boolean hookCardViewLifecycle(ClassLoader pluginCl,
+                                                 PluginCompatResolver.PluginSymbols sym,
+                                                 final ConfigStore.HookConfig cfg) {
         try {
-            Class<?> cardViewCls = XposedCompat.findClass(CLS_CARD_VIEW, pluginCl);
+            Class<?> cardViewCls = sym != null && sym.cardViewCls != null
+                    ? sym.cardViewCls
+                    : XposedCompat.findClass(CLS_CARD_VIEW, pluginCl);
             int hooked = 0;
-            hooked += XposedCompat.hookAllMethods(cardViewCls, "h", new XC_MethodHook() {
+            XC_MethodHook bindHook = new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     if (param.thisObject instanceof View) {
@@ -5856,22 +6281,360 @@ public final class DynamicIslandHook {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.thisObject instanceof View) {
-                        invalidateCardViewCaches((View) param.thisObject);
+                        View cardView = (View) param.thisObject;
+                        ACTIVE_CARD_VIEWS.put(cardView, Boolean.TRUE);
+                        invalidateCardViewCaches(cardView);
+                        Object viewItem = (param.args != null && param.args.length > 0) ? param.args[0] : null;
+                        syncTopCardContentBg(cardView, viewItem, cfg);
                     }
                 }
-            }).size();
-            hooked += XposedCompat.hookAllMethods(cardViewCls, "j", new XC_MethodHook() {
+            };
+            XC_MethodHook resetHook = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.thisObject instanceof View) {
+                        resetTopCardContentBg((View) param.thisObject);
+                    }
+                }
+
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (param.thisObject instanceof View) {
                         invalidateCardViewCaches((View) param.thisObject);
                     }
                 }
-            }).size();
+            };
+            XC_MethodHook attachHook = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.thisObject instanceof View) {
+                        View cardView = (View) param.thisObject;
+                        invalidateCardViewCaches(cardView);
+                        if (cardView.isAttachedToWindow()) {
+                            ACTIVE_CARD_VIEWS.put(cardView, Boolean.TRUE);
+                            syncTopCardContentBg(cardView, null, cfg);
+                        } else {
+                            ACTIVE_CARD_VIEWS.remove(cardView);
+                        }
+                    }
+                }
+            };
+            if (sym != null && sym.cardViewBindMethod != null) {
+                XposedCompat.hookMethod(sym.cardViewBindMethod, bindHook);
+                hooked++;
+            } else {
+                hooked += XposedCompat.hookAllMethods(cardViewCls, "h", bindHook).size();
+            }
+            if (sym != null && sym.cardViewResetMethod != null) {
+                XposedCompat.hookMethod(sym.cardViewResetMethod, resetHook);
+                hooked++;
+            } else {
+                Method mJ = findMethod(cardViewCls, "j");
+                if (mJ != null) {
+                    XposedCompat.hookMethod(mJ, resetHook);
+                    hooked++;
+                }
+            }
+            Method mDispatch = XposedCompat.findDeclaredMethod(cardViewCls, "dispatchDraw", Canvas.class);
+            if (mDispatch != null) {
+                XposedCompat.hookMethod(mDispatch, new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        if (param.thisObject instanceof View) {
+                            syncTopCardContentBg((View) param.thisObject, null, cfg);
+                        }
+                    }
+                });
+                hooked++;
+            }
+            hooked += XposedCompat.hookAllMethods(cardViewCls, "onAttachedToWindow", attachHook).size();
+            hooked += XposedCompat.hookAllMethods(cardViewCls, "onDetachedFromWindow", attachHook).size();
             return hooked > 0;
         } catch (Throwable t) {
             cfg.note("DynamicIsland: CardView lifecycle hook skipped: " + t);
             return false;
+        }
+    }
+
+    /** Returns true when top expanded card custom background/opacity/mask settings require uniform glass. */
+    private static boolean shouldStripTopCardContentBg(ConfigStore.HookConfig cfg) {
+        return cfg != null && cfg.isFcEnabled()
+                && (cfg.isFcColorEnabled()
+                || cfg.getFcIslandOpacityInt() < 100
+                || cfg.isFcRemoveIslandMask());
+    }
+
+    /** Resolves the bound content child View from a SystemUIPlugin CardView. */
+    private static View getCardViewContentView(View cardView) {
+        if (cardView == null) {
+            return null;
+        }
+        try {
+            Method m = sCardViewGetContentViewM;
+            if (m == null || !m.getDeclaringClass().isInstance(cardView)) {
+                m = findMethod(cardView.getClass(), "getContentView");
+                if (m != null) {
+                    sCardViewGetContentViewM = m;
+                }
+            }
+            if (m != null) {
+                Object res = m.invoke(cardView);
+                if (res instanceof View) {
+                    return (View) res;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (cardView instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) cardView;
+            for (int i = 0, n = vg.getChildCount(); i < n; i++) {
+                View ch = vg.getChildAt(i);
+                if (ch != null) {
+                    String cn = ch.getClass().getName();
+                    if (!CLS_CARD_BG.equals(cn) && !CLS_CARD_GRAD.equals(cn)) {
+                        return ch;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isSkippedBfsObject(Object obj) {
+        if (obj == null) {
+            return true;
+        }
+        if (obj instanceof String || obj instanceof Number || obj instanceof Boolean
+                || obj instanceof Character || obj instanceof Class
+                || obj instanceof View || obj instanceof android.content.Context
+                || obj instanceof Resources || obj instanceof Drawable
+                || obj instanceof Rect || obj instanceof RectF
+                || obj instanceof Handler || obj instanceof Looper
+                || obj instanceof Collection || obj instanceof Map) {
+            return true;
+        }
+        Class<?> c = obj.getClass();
+        if (c.isArray() || c.isPrimitive() || c.isEnum()) {
+            return true;
+        }
+        String name = c.getName();
+        return name.startsWith("java.") || name.startsWith("javax.")
+                || name.startsWith("android.") || name.startsWith("androidx.")
+                || name.startsWith("kotlin.");
+    }
+
+    /** Walks CardView/ViewItem fields (bounded BFS) to locate the Pantanal SeedlingCard or ISeedling target. */
+    private static Object findSeedlingCardTarget(Object rootObj, ClassLoader cl) {
+        if (rootObj == null) {
+            return null;
+        }
+        ClassLoader useCl = cl != null ? cl : rootObj.getClass().getClassLoader();
+        Class<?> seedlingCardCls = XposedCompat.findClassIfExists(CLS_PANTANAL_SEEDLING_CARD, useCl);
+        Class<?> iSeedlingCls = XposedCompat.findClassIfExists(CLS_OPLUS_ISEEDLING, useCl);
+        if (seedlingCardCls == null && iSeedlingCls == null) {
+            return null;
+        }
+        IdentityHashMap<Object, Boolean> visited = new IdentityHashMap<>();
+        ArrayDeque<Object> queue = new ArrayDeque<>();
+        ArrayDeque<Integer> depths = new ArrayDeque<>();
+        visited.put(rootObj, Boolean.TRUE);
+        queue.add(rootObj);
+        depths.add(0);
+
+        Object iSeedlingFallback = null;
+        int steps = 0;
+        while (!queue.isEmpty() && steps < 48) {
+            Object cur = queue.poll();
+            int depth = depths.poll();
+            steps++;
+            if (cur == null) {
+                continue;
+            }
+            if (seedlingCardCls != null && seedlingCardCls.isInstance(cur)) {
+                return cur;
+            }
+            if (iSeedlingFallback == null && iSeedlingCls != null && iSeedlingCls.isInstance(cur)) {
+                iSeedlingFallback = cur;
+            }
+            if (depth >= 4) {
+                continue;
+            }
+            Class<?> c = cur.getClass();
+            while (c != null && c != Object.class) {
+                String cname = c.getName();
+                if (cname.startsWith("java.") || cname.startsWith("android.")
+                        || cname.startsWith("androidx.") || cname.startsWith("kotlin.")) {
+                    break;
+                }
+                for (Field f : c.getDeclaredFields()) {
+                    if (Modifier.isStatic(f.getModifiers())) {
+                        continue;
+                    }
+                    Class<?> ft = f.getType();
+                    if (ft.isPrimitive() || ft == String.class || ft.isArray()) {
+                        continue;
+                    }
+                    try {
+                        f.setAccessible(true);
+                        Object val = f.get(cur);
+                        if (val == null || visited.containsKey(val)) {
+                            continue;
+                        }
+                        if (seedlingCardCls != null && seedlingCardCls.isInstance(val)) {
+                            return val;
+                        }
+                        if (iSeedlingFallback == null && iSeedlingCls != null && iSeedlingCls.isInstance(val)) {
+                            iSeedlingFallback = val;
+                        }
+                        if (!isSkippedBfsObject(val)) {
+                            visited.put(val, Boolean.TRUE);
+                            queue.add(val);
+                            depths.add(depth + 1);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                c = c.getSuperclass();
+            }
+        }
+        return iSeedlingFallback;
+    }
+
+    /** Sends official disableContentBgColor configuration to a Pantanal SeedlingCard/ISeedling view. */
+    private static void applySeedlingDisableContentBg(View contentView, Object target, boolean disable) {
+        if (contentView == null || target == null) {
+            return;
+        }
+        int desired = disable ? 1 : 0;
+        Integer prev = TOP_CARD_DISABLE_BG_STATE.get(contentView);
+        if (prev != null && prev == desired) {
+            return;
+        }
+        Method m = findMethod(target.getClass(), "setDynamicConfiguration", View.class, Bundle.class);
+        if (m == null) {
+            return;
+        }
+        try {
+            Bundle b = new Bundle();
+            b.putInt("disableContentBgColor", desired);
+            m.invoke(target, contentView, b);
+            TOP_CARD_DISABLE_BG_STATE.put(contentView, desired);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isStrippableCardRootBg(Drawable bg) {
+        if (bg == null) {
+            return false;
+        }
+        String cn = bg.getClass().getName();
+        // Never touch plugin multi-light or page-light drawables.
+        if (cn.contains("LightDrawable") || CLS_MULTI_LIGHT.equals(cn)
+                || cn.startsWith("com.oplus.systemui.plugins.")) {
+            return false;
+        }
+        if (bg instanceof ColorDrawable) {
+            return ((ColorDrawable) bg).getAlpha() > 0;
+        }
+        if (bg instanceof GradientDrawable || bg instanceof ShapeDrawable) {
+            return true;
+        }
+        if (bg instanceof DrawableWrapper) {
+            return isStrippableCardRootBg(((DrawableWrapper) bg).getDrawable());
+        }
+        return false;
+    }
+
+    private static void stripOrRestoreSingleViewBg(View v, boolean strip, boolean colorDrawableOnly) {
+        if (v == null) {
+            return;
+        }
+        String cn = v.getClass().getName();
+        if (CLS_CARD_BG.equals(cn) || CLS_CARD_GRAD.equals(cn)
+                || CLS_PAGE_BG_VIEW.equals(cn) || CLS_MEDIA_BG_VIEW.equals(cn)) {
+            return;
+        }
+        if (strip) {
+            Drawable cur = v.getBackground();
+            if (cur == null) {
+                return;
+            }
+            boolean match = colorDrawableOnly
+                    ? (cur instanceof ColorDrawable && ((ColorDrawable) cur).getAlpha() > 0)
+                    : isStrippableCardRootBg(cur);
+            if (!match) {
+                return;
+            }
+            if (TOP_CARD_ORIG_BG.get(v) == null) {
+                TOP_CARD_ORIG_BG.put(v, cur);
+            }
+            v.setBackground(null);
+        } else {
+            Drawable orig = TOP_CARD_ORIG_BG.remove(v);
+            if (orig != null && v.getBackground() == null) {
+                v.setBackground(orig);
+            }
+        }
+    }
+
+    /** Unifies third-party expanded card background with CardBackgroundView blur/tint. */
+    private static void syncTopCardContentBg(View cardView, Object viewItemHint, ConfigStore.HookConfig cfg) {
+        if (cardView == null || !CLS_CARD_VIEW.equals(cardView.getClass().getName())) {
+            return;
+        }
+        View contentView = getCardViewContentView(cardView);
+        if (contentView == null) {
+            return;
+        }
+        boolean strip = shouldStripTopCardContentBg(cfg);
+        Object target = TOP_CARD_SEEDLING_TARGET.get(contentView);
+        if (target == null && (strip || viewItemHint != null)) {
+            Object root = viewItemHint != null ? viewItemHint : cardView;
+            target = findSeedlingCardTarget(root, cardView.getClass().getClassLoader());
+            TOP_CARD_SEEDLING_TARGET.put(contentView, target != null ? target : Boolean.FALSE);
+        }
+        if (target != null && target != Boolean.FALSE) {
+            if (strip || TOP_CARD_DISABLE_BG_STATE.get(contentView) != null) {
+                applySeedlingDisableContentBg(contentView, target, strip);
+            }
+        }
+        stripOrRestoreSingleViewBg(contentView, strip, false);
+        if (contentView instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) contentView;
+            if (vg.getChildCount() == 1) {
+                View child = vg.getChildAt(0);
+                if (child instanceof ViewGroup) {
+                    if (!strip) {
+                        stripOrRestoreSingleViewBg(child, false, true);
+                    } else if (contentView.getWidth() > 0 && contentView.getHeight() > 0
+                            && child.getWidth() >= contentView.getWidth() - 4
+                            && child.getHeight() >= contentView.getHeight() - 4) {
+                        stripOrRestoreSingleViewBg(child, true, true);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void resetTopCardContentBg(View cardView) {
+        if (cardView == null) {
+            return;
+        }
+        ACTIVE_CARD_VIEWS.remove(cardView);
+        View contentView = getCardViewContentView(cardView);
+        if (contentView != null) {
+            TOP_CARD_SEEDLING_TARGET.remove(contentView);
+            TOP_CARD_DISABLE_BG_STATE.remove(contentView);
+            stripOrRestoreSingleViewBg(contentView, false, false);
+            if (contentView instanceof ViewGroup) {
+                ViewGroup vg = (ViewGroup) contentView;
+                if (vg.getChildCount() == 1) {
+                    View child = vg.getChildAt(0);
+                    if (child instanceof ViewGroup) {
+                        stripOrRestoreSingleViewBg(child, false, true);
+                    }
+                }
+            }
         }
     }
 

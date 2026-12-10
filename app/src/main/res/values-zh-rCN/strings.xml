@@ -18,11 +18,11 @@
     <!-- Top Status Card -->
     <string name="status_title_active">模块已启用</string>
     <string name="status_title_inactive">模块未启用</string>
-    <string name="status_sub_active">v1.1.3 (1103) · com.android.systemui</string>
+    <string name="status_sub_active">v1.1.4 (1104) · com.android.systemui</string>
     <string name="status_sub_inactive">请在 LSPosed 勾选「系统界面」并重启</string>
     <string name="badge_api_102">API 102</string>
 
-    <string name="chip_version">v1.1.3</string>
+    <string name="chip_version">v1.1.4</string>
     <string name="chip_lsposed">API 102</string>
 
     <!-- Tab 0: Lockscreen & Fingerprint -->
@@ -198,6 +198,8 @@
     <string name="btn_update_open_repo">打开仓库页面</string>
     <string name="dialog_changelog_title">更新日志</string>
     <string name="btn_close">关闭</string>
+    <string name="changelog_v114_title">v1.1.4</string>
+    <string name="changelog_v114_body" formatted="false">• 适配 ColorOS 17.0.2.301+ 最新系统界面插件混淆与类重组，通过多层结构匹配引擎自动兼容新旧版本，恢复顶部流体云展开卡片自定义效果并完整保留旧版 ColorOS 17 支持\n• 同步适配新版流体云展开/收起动画结构调整，确保展开与收起过程中的遮罩、底色与高光过渡正常生效\n• 修复京东外卖等第三方顶部展开流体云卡片自带深色内容底色盖过模块玻璃效果、导致与系统卡片底色不一致的问题</string>
     <string name="changelog_v113_title">v1.1.3</string>
     <string name="changelog_v113_body" formatted="false">• 新增「自定义高光颜色」独立选色板与透明度调节（仅作用于非媒体高光，跟随媒体变色时自动让位）\n• 修复自定义卡片底色实际显示偏暗、与设定色有落差的问题（改为直色混合并同步校准展开卡片与锁屏透明度上限）\n• 修复部分非常规展开流体云卡片（如安装进度卡片）自定义渐变遮罩已上色但卡片底色未覆盖的问题\n• 修复设置自定义卡片底色会连带影响手电筒等部分卡片高光颜色的问题\n• 修复设置自定义卡片底色会影响音乐锁屏下小胶囊颜色的问题\n• 优化卡片收合回流体云胶囊时的颜色过渡，保留前段流畅感并加快尾段压暗收敛速度\n• 修复锁屏与通知栏卡片横向滑动时渐变遮罩与底部高光错位的问题\n• 修复锁屏小工具与底部快捷按钮偶发性底色异常的问题</string>
     <string name="changelog_v112_title">v1.1.2</string>
